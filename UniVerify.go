@@ -20,6 +20,10 @@ import (
 // #然后赋值给 TUniEngine.VerifyHook,即可接管全部保护列的签名与验签
 type TVerifyHook func(Payload []byte) ([]byte, error)
 
+// #TVerifyHookAll 多钥验签钩子:返回当前可接受的全部 MAC(如 MAK 轮换期的新/旧钥)。
+// #写路径仍用 TVerifyHook 产出一个 MAC;读路径任一匹配即通过。
+type TVerifyHookAll func(Payload []byte) ([][]byte, error)
+
 const (
 	// #MAC 标签:内置 HMAC-SHA256;唯一载荷格式为“版本头+表名+列名+值长度+值字节”。
 	UniVerifyTag = "MAC:"
@@ -55,6 +59,25 @@ func (this *TUniEngine) verifyActive(UniTable *TUniTable) bool {
 // #verifyStrict 严格模式:无标签的存量行按篡改处理(存量回填完成后切换)
 func (this *TUniEngine) verifyStrict() bool {
 	return this.VerificationMode == 2
+}
+
+// #verifySums 读路径可接受 MAC 集合:VerifyHookAll 优先(MAK 双钥),否则单 VerifyHook。
+func (this *TUniEngine) verifySums(Payload []byte) ([][]byte, error) {
+	if this.VerifyHookAll != nil {
+		Sums, eror := this.VerifyHookAll(Payload)
+		if eror != nil {
+			return nil, eror
+		}
+		if len(Sums) == 0 {
+			return nil, errors.New("UniEngine: VerifyHookAll returned no MAC")
+		}
+		return Sums, nil
+	}
+	sum, eror := this.verifySign(Payload)
+	if eror != nil {
+		return nil, eror
+	}
+	return [][]byte{sum}, nil
 }
 
 // #verifySign MAC 计算:VerifyHook 非空走应用钩子,否则内置 HMAC-SHA256(VerifyBy)
@@ -445,7 +468,7 @@ func (this *TUniEngine) verifyRowVerdict(v reflect.Value, RowCtx *verifyRowCtx) 
 		return eror, false
 	}
 
-	sum, eror := this.verifySign(Payload)
+	Sums, eror := this.verifySums(Payload)
 	if eror != nil {
 		return eror, false
 	}
@@ -455,7 +478,14 @@ func (this *TUniEngine) verifyRowVerdict(v reflect.Value, RowCtx *verifyRowCtx) 
 		return fmt.Errorf("UniEngine: verify fail: table[%s] Row Mac value is not base64", RowCtx.TablName), false
 	}
 
-	if !hmac.Equal(expect, sum) {
+	Matched := false
+	for _, sum := range Sums {
+		if hmac.Equal(expect, sum) {
+			Matched = true
+			break
+		}
+	}
+	if !Matched {
 		return fmt.Errorf("UniEngine: verify fail: table[%s] Row integrity check failed", RowCtx.TablName), !this.verifyStrict()
 	}
 
