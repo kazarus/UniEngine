@@ -375,9 +375,9 @@ func TestVerifyCustomHook(t *testing.T) {
 	var payloads [][]byte
 	eng := newVerifyTestEngine(&mockDriver{})
 	eng.VerifyBy = ""
-	eng.VerifyHook = func(Payload []byte) ([]byte, error) {
+	eng.VerifyHook = func(_ string, _ int64, Payload []byte) ([][]byte, error) {
 		payloads = append(payloads, append([]byte{}, Payload...))
-		return []byte("hooked-mac"), nil
+		return [][]byte{[]byte("hooked-mac")}, nil
 	}
 
 	row := TVerifyRow{WhoBuild: 1, UserIndx: 2, DataStat: 1, MastName: "mast"}
@@ -465,9 +465,9 @@ func TestVerifyWithSecretColumn(t *testing.T) {
 
 	//#写侧:载荷里的 password 是明文(hook 捕获断言)
 	var payload string
-	eng.VerifyHook = func(P []byte) ([]byte, error) {
+	eng.VerifyHook = func(_ string, _ int64, P []byte) ([][]byte, error) {
 		payload = string(P)
-		return []byte("x"), nil
+		return [][]byte{[]byte("x")}, nil
 	}
 
 	row := TSecretVerifyRow{WhoBuild: 1, UserIndx: 2, Password: "p@ss"}

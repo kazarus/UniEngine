@@ -15,14 +15,11 @@ import (
 	"strings"
 )
 
-// #应用完整性钩子:输入规范化载荷,返回 MAC 原始字节。
-// #应用可实现自己的 MAC 算法(如 HMAC-SM3/对接密码机),
-// #然后赋值给 TUniEngine.VerifyHook,即可接管全部保护列的签名与验签
-type TVerifyHook func(Payload []byte) ([]byte, error)
-
-// #TVerifyHookAll 多钥验签钩子:返回当前可接受的全部 MAC(如 MAK 轮换期的新/旧钥)。
-// #写路径仍用 TVerifyHook 产出一个 MAC;读路径任一匹配即通过。
-type TVerifyHookAll func(Payload []byte) ([][]byte, error)
+// #应用完整性钩子:输入规范化载荷,返回一个或多个可接受 MAC 原始字节。
+// #KeyID 为空=全部在环钥(active 在前;写路径取第一个,旧 MAC 读路径全部比对);
+// #KeyID 非空=只算该钥(YZ4 MAC 信封按 keyId/ver 精确选钥)。
+// #写路径由 VerifyMacPrefix 决定信封前缀,读路径由 verifyParseMac 解析后传入 KeyID/Ver。
+type TVerifyHook func(KeyID string, Ver int64, Payload []byte) ([][]byte, error)
 
 const (
 	// #MAC 标签:内置 HMAC-SHA256;唯一载荷格式为“版本头+表名+列名+值长度+值字节”。
@@ -61,31 +58,57 @@ func (this *TUniEngine) verifyStrict() bool {
 	return this.VerificationMode == 2
 }
 
-// #verifySums 读路径可接受 MAC 集合:VerifyHookAll 优先(MAK 双钥),否则单 VerifyHook。
-func (this *TUniEngine) verifySums(Payload []byte) ([][]byte, error) {
-	if this.VerifyHookAll != nil {
-		Sums, eror := this.VerifyHookAll(Payload)
+// #verifySums 钩子/内置算法计算可接受 MAC 集合;KeyID 为空=全部在环钥。
+func (this *TUniEngine) verifySums(KeyID string, Ver int64, Payload []byte) ([][]byte, error) {
+	if this.VerifyHook != nil {
+		Sums, eror := this.VerifyHook(KeyID, Ver, Payload)
 		if eror != nil {
 			return nil, eror
 		}
 		if len(Sums) == 0 {
-			return nil, errors.New("UniEngine: VerifyHookAll returned no MAC")
+			return nil, errors.New("UniEngine: VerifyHook returned no MAC")
 		}
 		return Sums, nil
 	}
-	sum, eror := this.verifySign(Payload)
+	sum, eror := this.verifyBuiltin(Payload)
 	if eror != nil {
 		return nil, eror
 	}
 	return [][]byte{sum}, nil
 }
 
-// #verifySign MAC 计算:VerifyHook 非空走应用钩子,否则内置 HMAC-SHA256(VerifyBy)
-func (this *TUniEngine) verifySign(Payload []byte) ([]byte, error) {
-	if this.VerifyHook != nil {
-		return this.VerifyHook(Payload)
+// #verifyPrefixKey 从写路径 MAC 前缀解析 active keyId/ver;空/非法前缀返回空。
+func verifyPrefixKey(Prefix string) (KeyID string, Ver int64) {
+	if !strings.HasPrefix(Prefix, UniVerifyTag) {
+		return "", 0
 	}
+	Rest := strings.TrimPrefix(Prefix, UniVerifyTag)
+	if !strings.HasPrefix(Rest, "v1:local:") {
+		return "", 0
+	}
+	Parts := strings.SplitN(strings.TrimPrefix(Rest, "v1:local:"), ":", 3)
+	if len(Parts) < 2 || Parts[0] == "" {
+		return "", 0
+	}
+	Ver, eror := strconv.ParseInt(Parts[1], 10, 64)
+	if eror != nil || Ver < 1 {
+		return "", 0
+	}
+	return Parts[0], Ver
+}
 
+// #verifySign 写路径 MAC:按 VerifyMacPrefix 的 active keyId/ver 走钩子;无钩子用内置 HMAC-SHA256。
+func (this *TUniEngine) verifySign(Payload []byte) ([]byte, error) {
+	KeyID, Ver := verifyPrefixKey(this.VerifyMacPrefix)
+	Sums, eror := this.verifySums(KeyID, Ver, Payload)
+	if eror != nil {
+		return nil, eror
+	}
+	return Sums[0], nil
+}
+
+// #verifyBuiltin 无应用钩子时的内置 HMAC-SHA256。
+func (this *TUniEngine) verifyBuiltin(Payload []byte) ([]byte, error) {
 	if this.VerifyBy == "" {
 		return nil, errors.New("UniEngine: VerifyOn is on, but VerifyBy is empty")
 	}
@@ -107,7 +130,6 @@ func verifyKindSupported(Kind reflect.Kind) bool {
 		reflect.Float32, reflect.Float64, reflect.Bool:
 		return true
 	}
-
 	return false
 }
 
@@ -173,9 +195,41 @@ func verifyPayload(TablName string, Names []string, Cols []int, v reflect.Value)
 	return Buf, nil
 }
 
-// #verifyTextOf MAC 伴随值:标签 + base64(原始MAC);只有一种格式。
+// #verifyTextOf MAC 伴随值:标签 + base64(原始MAC);旧格式(非 YZ4)。
 func verifyTextOf(Sum []byte) string {
 	return UniVerifyTag + base64.StdEncoding.EncodeToString(Sum)
+}
+
+// #verifyMacText 写路径 MAC 伴随值:YZ4 设置 VerifyMacPrefix 时输出
+// #"MAC:v1:local:<keyId>:<ver>:<base64>",与 ENC 信封同构;否则输出旧格式。
+func (this *TUniEngine) verifyMacText(Sum []byte) string {
+	Encoded := base64.StdEncoding.EncodeToString(Sum)
+	if this.VerifyMacPrefix != "" {
+		return this.VerifyMacPrefix + Encoded
+	}
+	return UniVerifyTag + Encoded
+}
+
+// #verifyParseMac 解析 MAC 伴随值:
+// #旧:MAC:<base64>;YZ4:MAC:v1:local:<keyId>:<ver>:<base64>。
+// #Envelope=false 表示旧格式,由 VerifyHook 多钥兜底。
+func verifyParseMac(Stored string) (KeyID string, Ver int64, Encoded string, Envelope bool, eror error) {
+	if !strings.HasPrefix(Stored, UniVerifyTag) {
+		return "", 0, "", false, errors.New("MAC 值缺少 MAC: 标签")
+	}
+	Rest := strings.TrimPrefix(Stored, UniVerifyTag)
+	if !strings.HasPrefix(Rest, "v1:local:") {
+		return "", 0, Rest, false, nil
+	}
+	Parts := strings.SplitN(strings.TrimPrefix(Rest, "v1:local:"), ":", 3)
+	if len(Parts) != 3 || Parts[0] == "" {
+		return "", 0, "", true, errors.New("MAC 信封格式非法")
+	}
+	Ver, eror = strconv.ParseInt(Parts[1], 10, 64)
+	if eror != nil || Ver < 1 {
+		return "", 0, "", true, errors.New("MAC 信封 keyVer 非法")
+	}
+	return Parts[0], Ver, Parts[2], true, nil
 }
 
 // #verifyColsOf 解析保护列的结构体字段下标(顺序=登记顺序=载荷顺序);
@@ -247,7 +301,7 @@ func (this *TUniEngine) verifySignCols(v reflect.Value, UniTable *TUniTable, Col
 		return fmt.Errorf("UniEngine: verify Column[%s.%s] is not addressable; pass the row as a pointer so the MAC can be backfilled", UniTable.TableName, MacCol.FieldName)
 	}
 
-	macField.SetString(verifyTextOf(sum))
+	macField.SetString(this.verifyMacText(sum))
 
 	return nil
 }
@@ -459,8 +513,9 @@ func (this *TUniEngine) verifyRowVerdict(v reflect.Value, RowCtx *verifyRowCtx) 
 		return nil, false
 	}
 
-	if !strings.HasPrefix(stored, UniVerifyTag) {
-		return fmt.Errorf("UniEngine: verify fail: table[%s] Row Mac value is invalid", RowCtx.TablName), false
+	KeyID, KeyVer, Encoded, _, eror := verifyParseMac(stored)
+	if eror != nil {
+		return fmt.Errorf("UniEngine: verify fail: table[%s] Row Mac value is invalid: %v", RowCtx.TablName, eror), false
 	}
 
 	Payload, eror := verifyPayload(RowCtx.TablName, RowCtx.ColsName, RowCtx.Cols, v)
@@ -468,12 +523,13 @@ func (this *TUniEngine) verifyRowVerdict(v reflect.Value, RowCtx *verifyRowCtx) 
 		return eror, false
 	}
 
-	Sums, eror := this.verifySums(Payload)
+	//#KeyID 非空=信封精确选钥;空=旧 MAC:/无信封,钩子返回全部在环钥
+	Sums, eror := this.verifySums(KeyID, KeyVer, Payload)
 	if eror != nil {
 		return eror, false
 	}
 
-	expect, eror := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, UniVerifyTag))
+	expect, eror := base64.StdEncoding.DecodeString(Encoded)
 	if eror != nil {
 		return fmt.Errorf("UniEngine: verify fail: table[%s] Row Mac value is not base64", RowCtx.TablName), false
 	}

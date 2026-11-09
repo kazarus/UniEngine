@@ -46,12 +46,12 @@ type TUniEngine struct {
 	SecretIter int         //#PBKDF2迭代次数#0用缺省(UniSecretIter);仅影响新写入,读取以密文内嵌值为准
 	SecretHook TSecretHook //#应用加密钩子#为空时使用内置AES-256-GCM
 
-	VerifyOn         int64          //#开启存储完整性校验#写路径回填MAC伴随列,读路径逐行验签(与TUniTable.VerifyOn同时开启才生效)
-	VerifyBy         string         //#内置HMAC-SHA256密钥,推荐BASE64#VerifyHook非空时不使用
-	VerificationMode int64          //#验签模式#1=宽容(空MAC跳过;非空MAC不匹配记录告警并放行);2=严格(空MAC/不匹配均报错);0及其它按1处理
-	VerifyHook       TVerifyHook    //#应用完整性钩子#为空时使用内置HMAC-SHA256#应用可实现国密HMAC-SM3等
-	VerifyHookAll    TVerifyHookAll //#多钥验签钩子(MAK 轮换新旧双钥)#非空时读路径接受任一 MAC;写路径仍用 VerifyHook
-	StatusHook       TStatusHook    //#完整性校验失败通知钩子#为空时不通知;严格报错与宽容放行都回调(带引擎/行主键),不改变返回值
+	VerifyOn         int64       //#开启存储完整性校验#写路径回填MAC伴随列,读路径逐行验签(与TUniTable.VerifyOn同时开启才生效)
+	VerifyBy         string      //#内置HMAC-SHA256密钥,推荐BASE64#VerifyHook非空时不使用
+	VerificationMode int64       //#验签模式#1=宽容(空MAC跳过;非空MAC不匹配记录告警并放行);2=严格(空MAC/不匹配均报错);0及其它按1处理
+	VerifyHook       TVerifyHook //#应用完整性钩子#为空时使用内置HMAC-SHA256#返回一个/多个可接受 MAC;KeyID 空=全部在环钥
+	VerifyMacPrefix  string      //#YZ4 MAC 信封前缀(如 MAC:v1:local:kmak-xxx:2:);空=旧 MAC:base64
+	StatusHook       TStatusHook //#完整性校验失败通知钩子#为空时不通知;严格报错与宽容放行都回调(带引擎/行主键),不改变返回值
 
 	CopyInHook TCopyInHook //#COPY协议执行钩子#为空时使用内置pq风格协议(lib/pq兼容)
 
