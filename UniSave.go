@@ -238,21 +238,21 @@ func (this *TUniEngine) saveUpsert(Ctx context.Context, UniTable *TUniTable, v r
 
 // countByPkeys 按主键统计存在行数(count-then-dispatch 回退路径的探测语句)。
 func (this *TUniEngine) countByPkeys(Ctx context.Context, UniTable *TUniTable, v reflect.Value, TablName string) (int64, error) {
-	var KeyCols []string
+	var KeyField []string
 	SqlValue := make([]interface{}, 0)
 
 	ColIndex := 1
 	for _, ItemPara := range UniTable.pkeyFields() {
-		KeyCols = append(KeyCols, this.getColParam(ItemPara.FieldName)+"="+this.getValParam(ColIndex))
+		KeyField = append(KeyField, this.getColParam(ItemPara.FieldName)+"="+this.getValParam(ColIndex))
 		SqlValue = append(SqlValue, v.FieldByName(ItemPara.AttriName).Interface())
 		ColIndex = ColIndex + 1
 	}
 
-	if len(KeyCols) == 0 {
+	if len(KeyField) == 0 {
 		return 0, fmt.Errorf("%w: %s", ErrNoPkeys, UniTable.TableName)
 	}
 
-	SqlQuery := fmt.Sprintf("select count(1) from %s where %s", TablName, strings.Join(KeyCols, " and "))
+	SqlQuery := fmt.Sprintf("select count(1) from %s where %s", TablName, strings.Join(KeyField, " and "))
 
 	return this.SelectDCtx(Ctx, SqlQuery, SqlValue...)
 }
