@@ -17,6 +17,7 @@
 
 ### 行为修复
 
+- **GaussDB/openGauss 的原生 UPSERT 改走 `ON DUPLICATE KEY UPDATE`**:openGauss/GaussDB 不支持 PostgreSQL 的 `INSERT … ON CONFLICT`(报 `syntax error at or near "conflict"`)。`Provider=DtOPENGS`,或以 PG 驱动接入但 `Supplier=DtOPENGS` 时,`SaveIt` 生成 `insert into … values ( … ) on duplicate key update 列=excluded.列`,`SaveItWhenNotExist` 生成 `… on duplicate key update nothing`(参数仍只传一遍;该语法与 MySQL 同义,由任一唯一约束触发)。金仓、PolarDB 仍走 `ON CONFLICT`。
 - **结果钩子 MAC 回填守卫**:验签激活时,`SetSqlResult` 未把库中非空的 MAC 列回填到结构体会 fail-fast(`SetSqlResult did not assign MAC column[...]`,宽容/严格模式都报),不再被宽容模式当作存量行静默跳过;库中 MAC 为空时保持原有分流语义。
 - **宽容验签模式放行 MAC 不匹配**:`VerificationMode=0/1` 下,非空、带 `MAC:`、Base64 合法但 HMAC 不匹配的行改为记录 `UniEngine: verify warning: ... MAC mismatch ...` 后放行,不再阻断读取;`VerificationMode=2` 仍报 `Row integrity check failed`。这是安全姿态放宽,生产稳态应使用 2 并监控告警。
 

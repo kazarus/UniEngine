@@ -48,6 +48,27 @@ func (this *TUniEngine) upsertStmt(Mode int, TablName string, Keys, Cols []TUniF
 
 	UpdateMode := Mode == upsertModeUpdate && len(Cols) > 0
 
+	//#openGauss/GaussDB(Provider=DtOPENGS,或以 PG 驱动接入但 Supplier=DtOPENGS)不支持
+	//#ON CONFLICT(报 syntax error at or near "conflict"),改走 ON DUPLICATE KEY UPDATE;
+	//#SET 右值用 EXCLUDED.列 引用本次插入值(官方文档支持),参数仍只传一遍。
+	//#注意:该语法与 MySQL 同义——由任一唯一约束触发而非仅主键;主键/唯一索引列不允许 UPDATE,
+	//#引擎本就只更新非键列,不受影响。金仓同归 PG 族但支持 ON CONFLICT,不在此列。
+	if this.Provider == DtOPENGS || this.Supplier == DtOPENGS {
+		if !UpdateMode {
+			return fmt.Sprintf("insert into %s ( %s ) values ( %s ) on duplicate key update nothing",
+				TablName, strings.Join(ColList, ","), strings.Join(ValList, ",")), true
+		}
+
+		var SetList []string
+		for _, ItemPara := range Cols {
+			SqlCol := this.getColParam(ItemPara.FieldName)
+			SetList = append(SetList, SqlCol+"=excluded."+SqlCol)
+		}
+
+		return fmt.Sprintf("insert into %s ( %s ) values ( %s ) on duplicate key update %s",
+			TablName, strings.Join(ColList, ","), strings.Join(ValList, ","), strings.Join(SetList, ",")), true
+	}
+
 	switch this.dbFamily() {
 	case FmPOSTGR:
 		{

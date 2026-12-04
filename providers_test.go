@@ -94,6 +94,43 @@ func TestKingESPGFamily(t *testing.T) {
 	}
 }
 
+// OPENGS(PG 族,不支持 ON CONFLICT):SaveIt 走 on duplicate key update,
+// 两种接法(Provider=DtOPENGS / Provider=DtPOSTGR+Supplier=DtOPENGS)均生效。
+func TestOpenGaussUpsertSyntax(t *testing.T) {
+	for _, Item := range []struct {
+		Name     string
+		Provider TDriveType
+		Supplier TDriveType
+	}{
+		{"provider", DtOPENGS, TDriveType(0)},
+		{"supplier", DtPOSTGR, DtOPENGS},
+	} {
+		d := &mockDriver{}
+		eng := &TUniEngine{Db: sql.OpenDB(mockConnector{d: d}), ColLabel: "db", ColParam: "$", Provider: Item.Provider, Supplier: Item.Supplier}
+		eng.Initialize()
+		eng.RegisterClass(TTestUser{}, "test_user").SetKeys("user_name")
+
+		row := TTestUser{UserName: "gauss", Password: "p"}
+		if eror := eng.SaveIt(&row, "test_user"); eror != nil {
+			t.Fatal(eror)
+		}
+		if len(d.queries) != 1 {
+			t.Fatalf("%s: upsert should be a single statement, got %v", Item.Name, d.queries)
+		}
+		if Q := d.queries[0]; !strings.Contains(Q, `on duplicate key update "password"=excluded."password"`) || strings.Contains(Q, "conflict") {
+			t.Fatalf("%s: gauss upsert sql wrong: %s", Item.Name, Q)
+		}
+
+		d.queries = nil
+		if eror := eng.SaveItWhenNotExist(&row, "test_user"); eror != nil {
+			t.Fatal(eror)
+		}
+		if Q := d.queries[0]; !strings.HasSuffix(Q, "on duplicate key update nothing") {
+			t.Fatalf("%s: gauss skip-insert sql wrong: %s", Item.Name, Q)
+		}
+	}
+}
+
 // TAURUS(MySQL 族):? 占位符/裸列名,元数据探测走 information_schema,SaveIt 回退 count 路径。
 func TestTaurusMySQLFamily(t *testing.T) {
 	d := &mockDriver{
